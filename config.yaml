@@ -1,0 +1,242 @@
+get_symbol_list: |
+  SELECT DISTINCT UPPER(p.cusipnbr) AS SYMBOL
+  FROM acct a
+  JOIN acctprop ap ON a.acctnbr = ap.acctnbr
+  JOIN prop p ON ap.propnbr = p.propnbr
+  LEFT JOIN securityvalue s ON p.cusipnbr = s.cusipnumber
+  WHERE a.curracctstatcd IN ('ACT','NPFM')
+    AND (ap.inactivedate IS NULL OR ap.inactivedate > SYSDATE)
+    AND p.proptypcd = 'STCK'
+    AND p.cusipnbr IS NOT NULL
+
+
+get_stock_pivot_data: |
+  WITH stock_pivot AS (
+    SELECT
+      a.acctnbr,
+      SUM(
+        CASE
+          WHEN UPPER(p.cusipnbr) IN ({symbol_list}) THEN NVL(p.nbrofunits * s.perunitvalueamt, 0)
+          ELSE 0
+        END
+      ) AS symbol_marketvalue
+    FROM acct a
+    JOIN acctprop ap ON a.acctnbr = ap.acctnbr
+    JOIN prop p ON ap.propnbr = p.propnbr
+    LEFT JOIN securityvalue s ON p.cusipnbr = s.cusipnumber
+    WHERE a.curracctstatcd IN ('ACT','NPFM')
+      AND (ap.inactivedate IS NULL OR ap.inactivedate > SYSDATE)
+      AND p.proptypcd = 'STCK'
+      AND p.cusipnbr IS NOT NULL
+    GROUP BY a.acctnbr
+  ),
+
+  stock_marketvalue AS (
+    SELECT
+      a.acctnbr,
+      ROUND(SUM(p.nbrofunits * s.perunitvalueamt), 2) AS marketvalue
+    FROM acct a
+    JOIN acctprop ap ON a.acctnbr = ap.acctnbr
+    JOIN prop p ON ap.propnbr = p.propnbr
+    LEFT JOIN securityvalue s ON p.cusipnbr = s.cusipnumber
+    WHERE a.curracctstatcd IN ('ACT','NPFM')
+      AND (ap.inactivedate IS NULL OR ap.inactivedate > SYSDATE)
+      AND p.proptypcd = 'STCK'
+      AND p.cusipnbr IS NOT NULL
+    GROUP BY a.acctnbr
+  ),
+
+  acct_balance AS (
+    SELECT *
+    FROM (
+      SELECT
+        pa.persnbr AS persnbr,
+        a.mjaccttypcd,
+        osibank.pack_acct.func_acct_bal(a.acctnbr, 'NOTE', 'BAL', SYSDATE) AS balance
+      FROM pers pa
+      JOIN acct a ON pa.persnbr = a.taxrptforpersnbr
+      WHERE a.mjaccttypcd IN ('MTG','CNS','CK','SAV')
+        AND a.curracctstatcd IN ('ACT','NPFM','IACT','DORM')
+        AND EXISTS (
+          SELECT 1
+          FROM acct z
+          JOIN acctprop ap ON ap.acctnbr = z.acctnbr
+          JOIN prop p ON ap.propnbr = p.propnbr
+          WHERE z.taxrptforpersnbr = pa.persnbr
+            AND (ap.inactivedate IS NULL OR ap.inactivedate > SYSDATE)
+            AND p.proptypcd = 'STCK'
+        )
+      UNION
+      SELECT
+        pb.persnbr,
+        b.mjaccttypcd,
+        osibank.pack_acct.func_acct_bal(b.acctnbr, 'NOTE', 'BAL', SYSDATE) AS balance
+      FROM pers pb
+      JOIN acctacctrolepers ap ON pb.persnbr = ap.persnbr
+      JOIN acct b ON ap.acctnbr = b.acctnbr
+      WHERE ap.acctrolecd = 'OWN'
+        AND b.mjaccttypcd IN ('MTG','CNS','CK','SAV')
+        AND b.curracctstatcd IN ('ACT','NPFM','IACT','DORM')
+        AND EXISTS (
+          SELECT 1
+          FROM acct z
+          JOIN acctprop ap ON ap.acctnbr = z.acctnbr
+          JOIN prop p ON ap.propnbr = p.propnbr
+          WHERE z.taxrptforpersnbr = pb.persnbr
+            AND (ap.inactivedate IS NULL OR ap.inactivedate > SYSDATE)
+            AND p.proptypcd = 'STCK'
+        )
+    ) acts
+    PIVOT (
+      MAX(balance) AS balance FOR mjaccttypcd IN ('SAV' "SAV",'CK' "CK",'MTG' "MTG",'CNS' "CNS")
+    )
+  ),
+
+  acct_avg_balance AS (
+    SELECT *
+    FROM (
+      SELECT
+        pa.persnbr AS persnbr,
+        a.mjaccttypcd,
+        osibank.pack_averagedailybalance.func_avgdailybal(
+          a.acctnbr,
+          osibank.pack_acct.func_subacctnbr(a.acctnbr, 'NOTE','BAL'),
+          TO_CHAR(SYSDATE - 90,'yyyy-mm-dd'),
+          TO_CHAR(SYSDATE,'yyyy-mm-dd'),
+          'Y','Y','Y',0,'Y','Y','N'
+        ) AS avgdailybalance
+      FROM pers pa
+      JOIN acct a ON pa.persnbr = a.taxrptforpersnbr
+      WHERE a.mjaccttypcd IN ('MTG','CNS','CK','SAV')
+        AND a.curracctstatcd IN ('ACT','NPFM','IACT','DORM')
+        AND EXISTS (
+          SELECT 1
+          FROM acct z
+          JOIN acctprop ap ON ap.acctnbr = z.acctnbr
+          JOIN prop p ON ap.propnbr = p.propnbr
+          WHERE z.taxrptforpersnbr = pa.persnbr
+            AND (ap.inactivedate IS NULL OR ap.inactivedate > SYSDATE)
+            AND p.proptypcd = 'STCK'
+        )
+      UNION
+      SELECT
+        pb.persnbr,
+        b.mjaccttypcd,
+        osibank.pack_averagedailybalance.func_avgdailybal(
+          b.acctnbr,
+          osibank.pack_acct.func_subacctnbr(b.acctnbr, 'NOTE','BAL'),
+          TO_CHAR(SYSDATE - 90,'yyyy-mm-dd'),
+          TO_CHAR(SYSDATE,'yyyy-mm-dd'),
+          'Y','Y','Y',0,'Y','Y','N'
+        ) AS avgdailybalance
+      FROM pers pb
+      JOIN acctacctrolepers ap ON pb.persnbr = ap.persnbr
+      JOIN acct b ON ap.acctnbr = b.acctnbr
+      WHERE ap.acctrolecd = 'OWN'
+        AND b.mjaccttypcd IN ('MTG','CNS','CK','SAV')
+        AND b.curracctstatcd IN ('ACT','NPFM','IACT','DORM')
+        AND EXISTS (
+          SELECT 1
+          FROM acct z
+          JOIN acctprop ap ON ap.acctnbr = z.acctnbr
+          JOIN prop p ON ap.propnbr = p.propnbr
+          WHERE z.taxrptforpersnbr = pb.persnbr
+            AND (ap.inactivedate IS NULL OR ap.inactivedate > SYSDATE)
+            AND p.proptypcd = 'STCK'
+        )
+    ) acts
+    PIVOT (
+      MAX(avgdailybalance) AS avgbalance FOR mjaccttypcd IN ('SAV' "SAV",'CNS' "CNS",'MTG' "MTG",'CK' "CK")
+    )
+  )
+
+  SELECT
+    a.acctnbr,
+    a.curracctstatcd,
+    a.currmiaccttypcd,
+    TO_CHAR(a.contractdate,'mm/dd/yyyy') AS contractdate,
+    a.taxrptforpersnbr AS persnbr,
+    p.firstname,
+    p.lastname,
+    al.creditscore AS creditscore_orig,
+    pch.creditscore AS creditscore_curr,
+    al.lnqualitycd AS loan_quality_orig,
+    (CASE
+       WHEN pch.creditscore >= 730 THEN 'A+'
+       WHEN pch.creditscore >= 700 AND pch.creditscore < 730 THEN 'A'
+       WHEN pch.creditscore >= 670 AND pch.creditscore < 700 THEN 'B'
+       WHEN pch.creditscore >= 640 AND pch.creditscore < 670 THEN 'C'
+       WHEN pch.creditscore >= 610 AND pch.creditscore < 640 THEN 'D'
+       WHEN pch.creditscore < 610 THEN 'F'
+    END) AS loan_quality_calc,
+    (CASE
+      WHEN osibank.pack_loan.func_creditlimit(a.acctnbr, SYSDATE) IS NULL THEN
+        (CASE
+         WHEN pch.creditscore >= 730 THEN 75
+         WHEN pch.creditscore >= 700 AND pch.creditscore < 730 THEN 75
+         WHEN pch.creditscore >= 670 AND pch.creditscore < 700 THEN 70
+         WHEN pch.creditscore >= 640 AND pch.creditscore < 670 THEN 65
+         WHEN pch.creditscore >= 610 AND pch.creditscore < 640 THEN 60
+         WHEN pch.creditscore < 610 THEN 50
+        END)
+      WHEN osibank.pack_loan.func_creditlimit(a.acctnbr, SYSDATE) >= 0 THEN
+        (CASE
+         WHEN pch.creditscore >= 730 THEN 50
+         WHEN pch.creditscore >= 700 AND pch.creditscore < 730 THEN 50
+         WHEN pch.creditscore >= 670 AND pch.creditscore < 700 THEN 45
+         WHEN pch.creditscore >= 640 AND pch.creditscore < 670 THEN 40
+         WHEN pch.creditscore >= 610 AND pch.creditscore < 640 THEN 35
+         WHEN pch.creditscore < 610 THEN 25
+        END)
+      ELSE 0
+    END) AS max_ltv,
+    osibank.pack_acct.func_acct_bal(a.acctnbr, 'NOTE', 'BAL', SYSDATE) AS currentbalance,
+    osibank.pack_loan.func_creditlimit(a.acctnbr, SYSDATE) AS creditlimit,
+    osibank.pack_acct.func_acct_bal(a.acctnbr, 'NOTE', 'BAL', LAST_DAY(ADD_MONTHS(SYSDATE,-1))) AS previous_eom_balance,
+    sm.marketvalue,
+    ROUND((osibank.pack_acct.func_acct_bal(a.acctnbr, 'NOTE', 'BAL', SYSDATE) / NULLIF(sm.marketvalue,0)) * 100, 2) AS ltv_balance,
+    ROUND((osibank.pack_loan.func_creditlimit(a.acctnbr, SYSDATE) / NULLIF(sm.marketvalue,0)) * 100, 2) AS ltv_creditlimit,
+    mg.membergroupcd AS seg,
+    mg.membergroupdesc AS segdesc,
+    (SELECT TO_CHAR(za.contractdate,'mm/dd/yyyy')
+     FROM acct za
+     WHERE za.taxrptforpersnbr = a.taxrptforpersnbr
+       AND za.currmiaccttypcd = 'DSA'
+       AND za.curracctstatcd IN ('ACT','IACT')
+       AND ROWNUM = 1) AS dsacontractdate,
+    (SELECT NVL(puf.value, 'N') FROM pers p LEFT JOIN persuserfield puf ON p.persnbr = puf.persnbr AND puf.userfieldcd = 'PFI' WHERE p.persnbr = a.taxrptforpersnbr) AS pfi,
+    (SELECT NVL2(puf.value, 'Y', 'N') FROM pers p LEFT JOIN persuserfield puf ON p.persnbr = puf.persnbr AND puf.userfieldcd = 'DSPL' WHERE p.persnbr = a.taxrptforpersnbr) AS dsploan,
+    (SELECT NVL2(puf.value, 'Y', 'N') FROM pers p LEFT JOIN persuserfield puf ON p.persnbr = puf.persnbr AND puf.userfieldcd = 'DSPD' WHERE p.persnbr = a.taxrptforpersnbr) AS dspdep,
+    ab.sav_balance,
+    ab.ck_balance,
+    ab.mtg_balance,
+    ab.cns_balance,
+    avb.sav_avgbalance,
+    avb.ck_avgbalance,
+    avb.mtg_avgbalance,
+    avb.cns_avgbalance,
+    sp.acctnbr AS acctnbr
+  FROM acct a
+  LEFT JOIN acctloan al ON a.acctnbr = al.acctnbr
+  JOIN pers p ON a.taxrptforpersnbr = p.persnbr
+  LEFT JOIN memberagreement m ON a.taxrptforpersnbr = m.primarypersnbr
+  LEFT JOIN membergroup mg ON m.membergroupcd = mg.membergroupcd
+  LEFT JOIN perscreditscorehist pch ON pch.persnbr = a.taxrptforpersnbr
+  JOIN acct_balance ab ON ab.persnbr = a.taxrptforpersnbr
+  JOIN acct_avg_balance avb ON avb.persnbr = a.taxrptforpersnbr
+  LEFT JOIN stock_pivot sp ON sp.acctnbr = a.acctnbr
+  LEFT JOIN stock_marketvalue sm ON sm.acctnbr = a.acctnbr
+  WHERE a.curracctstatcd IN ('ACT','NPFM')
+    AND EXISTS (
+      SELECT 1
+      FROM acctprop ap
+      JOIN prop p ON ap.propnbr = p.propnbr
+      WHERE ap.acctnbr = a.acctnbr
+        AND (ap.inactivedate IS NULL OR ap.inactivedate > SYSDATE)
+        AND p.proptypcd = 'STCK'
+    )
+    AND pch.scoredate = (
+      SELECT MAX(zpch.scoredate)
+      FROM perscreditscorehist zpch
+      WHERE zpch.persnbr = pch.persnbr
+    )
